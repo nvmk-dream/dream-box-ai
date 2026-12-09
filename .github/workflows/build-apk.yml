@@ -1,0 +1,99 @@
+name: Build & Publish APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+
+    steps:
+      - name: Free disk space for C++ & Android build
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/share/swift || true
+          df -h
+
+      - name: Checkout repository with submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Setup JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Setup Android SDK, NDK 27 & CMake 3.22.1
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT"
+          SDKMANAGER=$(find "$SDK_ROOT/cmdline-tools" -name sdkmanager -type f 2>/dev/null | sort -r | head -n 1)
+          if [ -z "$SDKMANAGER" ]; then
+            echo "sdkmanager not found!"
+            exit 1
+          fi
+          yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+          "$SDKMANAGER" \
+            "platform-tools" \
+            "platforms;android-36" \
+            "build-tools;36.0.0" \
+            "ndk;27.2.12479018" \
+            "cmake;3.22.1"
+
+      - name: Build Release APK
+        working-directory: Android/src
+        run: |
+          set -o pipefail
+          chmod +x gradlew
+          ./gradlew assembleRelease \
+            --no-daemon \
+            --max-workers=2 \
+            -Dorg.gradle.jvmargs="-Xmx4096m -Dfile.encoding=UTF-8" \
+            2>&1 | tee /tmp/gradle-box.log
+
+      - name: Locate & verify APK
+        run: |
+          APK=$(find Android/src/app/build/outputs/apk/release -name "*.apk" 2>/dev/null | head -n 1)
+          if [ -z "$APK" ] || [ ! -f "$APK" ]; then
+            APK=$(find Android/src/app/build/outputs/apk -name "*.apk" 2>/dev/null | head -n 1)
+          fi
+          SIZE=$(stat -c%s "$APK" 2>/dev/null || echo 0)
+          echo "Found APK: $APK ($SIZE bytes)"
+          if [ -z "$APK" ] || [ "$SIZE" -lt 1000000 ]; then
+            echo "APK missing or invalid"
+            tail -n 100 /tmp/gradle-box.log || true
+            exit 1
+          fi
+          APK_NAME="dream-box-ai-v${{ github.run_number }}.apk"
+          cp "$APK" "$APK_NAME"
+          echo "APK_NAME=$APK_NAME" >> "$GITHUB_ENV"
+
+      - name: Publish APK to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="v${{ github.run_number }}"
+          gh release delete "$TAG" --yes --cleanup-tag \
+            --repo "${{ github.repository }}" 2>/dev/null || true
+          sleep 2
+          gh release create "$TAG" "$APK_NAME" \
+            --title "Dream Box AI — Build ${{ github.run_number }}" \
+            --notes "Built from ${{ github.repository }}@${{ github.sha }}" \
+            --latest \
+            --repo "${{ github.repository }}"
+          echo "Download URL: https://github.com/${{ github.repository }}/releases/download/$TAG/$APK_NAME"
+
+      - name: Upload build log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: box-build-log
+          path: /tmp/gradle-box.log
+          retention-days: 7
