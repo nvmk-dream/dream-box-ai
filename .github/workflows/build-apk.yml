@@ -30,6 +30,9 @@ jobs:
           distribution: temurin
           java-version: '21'
 
+      - name: Setup Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
       - name: Setup Android SDK, NDK 27 & CMake 3.22.1
         run: |
           SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
@@ -52,12 +55,23 @@ jobs:
         run: |
           set -o pipefail
           chmod +x gradlew
-          ./gradlew assembleRelease \
-            --no-daemon \
-            --max-workers=2 \
-            -Pandroid.newDsl=false \
-            -Dorg.gradle.jvmargs="-Xmx4096m -Dfile.encoding=UTF-8" \
-            2>&1 | tee /tmp/gradle-box.log
+          sed -i 's/^android\.newDsl=true/android.newDsl=false/' gradle.properties
+          for attempt in 1 2 3; do
+            echo "=== Gradle build attempt $attempt ==="
+            if ./gradlew assembleRelease \
+              --no-daemon \
+              --max-workers=2 \
+              -Pandroid.newDsl=false \
+              -Dorg.gradle.jvmargs="-Xmx4096m -Dfile.encoding=UTF-8" \
+              2>&1 | tee /tmp/gradle-box.log; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              exit 1
+            fi
+            echo "Attempt $attempt failed; retrying in 10s..."
+            sleep 10
+          done
 
       - name: Locate & verify APK
         run: |
