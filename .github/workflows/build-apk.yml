@@ -55,6 +55,7 @@ jobs:
           ./gradlew assembleRelease \
             --no-daemon \
             --max-workers=2 \
+            -Pandroid.newDsl=false \
             -Dorg.gradle.jvmargs="-Xmx4096m -Dfile.encoding=UTF-8" \
             2>&1 | tee /tmp/gradle-box.log
 
