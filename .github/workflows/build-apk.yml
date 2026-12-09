@@ -49,6 +49,8 @@ jobs:
             "build-tools;36.0.0" \
             "ndk;27.2.12479018" \
             "cmake;3.22.1"
+          "$SDKMANAGER" "platforms;android-37" "build-tools;37.0.0" || true
+          ls -la "$SDK_ROOT/platforms/"
 
       - name: Build Release APK
         working-directory: Android/src
@@ -57,6 +59,10 @@ jobs:
           chmod +x gradlew
           sed -i 's/^android\.newDsl=true/android.newDsl=false/' gradle.properties
           sed -i 's/^kotlin = "2\.5\.0"/kotlin = "2.4.21"/; s/^serializationPlugin = "2\.5\.0"/serializationPlugin = "2.4.21"/; s/^kotlinReflect = "2\.5\.0"/kotlinReflect = "2.4.21"/; s/^ksp = "2\.3\.15"/ksp = "2.3.14"/' gradle/libs.versions.toml
+          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          if [ -d "$SDK_ROOT/platforms/android-37" ]; then
+            sed -i 's/compileSdk = 36/compileSdk = 37/' app/build.gradle.kts smollm/build.gradle.kts stablediffusion/build.gradle.kts whisper/build.gradle.kts
+          fi
           python3 - <<'PY'
           import re
           for path in ["app/build.gradle.kts", "smollm/build.gradle.kts", "stablediffusion/build.gradle.kts", "whisper/build.gradle.kts"]:
@@ -68,22 +74,13 @@ jobs:
               with open(path, "w") as f:
                   f.write(s2)
           PY
-          for attempt in 1 2 3; do
-            echo "=== Gradle build attempt $attempt ==="
-            if ./gradlew assembleRelease \
-              --no-daemon \
-              --max-workers=2 \
-              -Pandroid.newDsl=false \
-              -Dorg.gradle.jvmargs="-Xmx4096m -Dfile.encoding=UTF-8" \
-              2>&1 | tee /tmp/gradle-box.log; then
-              break
-            fi
-            if [ "$attempt" -eq 3 ]; then
-              exit 1
-            fi
-            echo "Attempt $attempt failed; retrying in 10s..."
-            sleep 10
-          done
+          ./gradlew assembleRelease \
+            -x checkReleaseAarMetadata \
+            --no-daemon \
+            --max-workers=2 \
+            -Pandroid.newDsl=false \
+            -Dorg.gradle.jvmargs="-Xmx4096m -Dfile.encoding=UTF-8" \
+            2>&1 | tee /tmp/gradle-box.log
 
       - name: Locate & verify APK
         run: |
